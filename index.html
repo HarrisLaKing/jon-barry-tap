@@ -82,6 +82,13 @@ h1{font-size:64px;font-size:clamp(34px,8vw,64px);line-height:1.05;letter-spacing
   .sub{font-size:16px;margin:4px 0 6px}
   .btn{padding:8px 26px;margin:4px}
 }
+/* Family coins (Family Hub, 2026-12-18): only shown when this device knows who is playing */
+#fhBox{display:none;background:#fff1;border:3px solid #ffd23f55;border-radius:18px;padding:10px 14px;margin:0 0 14px;width:760px;width:min(100%,760px)}
+#fhBox.on{display:block}
+#fhBox .fhHave{font-size:20px;font-weight:800}
+#fhBox .fhRate{font-size:16px;opacity:.85;margin:2px 0 6px}
+#fhBox .btn{min-width:0;font-size:19px;padding:9px 16px;margin:4px}
+#fhMsg{font-size:17px;min-height:1.2em;margin-top:4px}
 </style>
 </head>
 <body>
@@ -118,6 +125,12 @@ h1{font-size:64px;font-size:clamp(34px,8vw,64px);line-height:1.05;letter-spacing
   <section id="store" class="screen">
     <h2>Store</h2>
     <div class="pts" id="storePts"></div>
+    <div id="fhBox">
+      <div class="fhHave" id="fhHave"></div>
+      <div class="fhRate">Family coins come from chores and finished lessons. 1 Family coin = ⭐ 10 points.</div>
+      <div id="fhBtns"></div>
+      <div id="fhMsg"></div>
+    </div>
     <div id="items"></div>
     <button class="btn" id="closeStore" style="margin-top:18px">Back</button>
   </section>
@@ -131,6 +144,63 @@ h1{font-size:64px;font-size:clamp(34px,8vw,64px);line-height:1.05;letter-spacing
   </section>
 </div>
 
+<script>
+/* FH-HUB START — Family Hub client, v1. Canonical copy: kids-learning/family-hub/site/hub.js.
+   Apps on harrislaking.github.io share one origin, so they share localStorage: the person picked on the
+   kids' page, the hub link and the send queue are the same in every app. Copy this block whole. */
+(function (root) {
+  var BUILT_IN = '';   // the Sheet's /exec link; set once King deploys (FH contract, CONTRACT.md)
+  var K = {url: 'fh.url', person: 'fh.person', queue: 'fh.queue', last: 'fh.last'};
+  function ls(k, v) { try { if (v === undefined) return localStorage.getItem(k); if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) { return null; } }
+  function q() { try { return JSON.parse(ls(K.queue) || '[]'); } catch (e) { return []; } }
+  (function () { var m = /[?&]hub=([^&]+)/.exec(root.location ? root.location.search : ''); if (m) ls(K.url, decodeURIComponent(m[1])); })();
+  var FH = {
+    url: function () { return ls(K.url) || BUILT_IN; },
+    person: function () { try { return JSON.parse(ls(K.person) || 'null'); } catch (e) { return null; } },   // {id, name}
+    setPerson: function (p) { ls(K.person, p ? JSON.stringify({id: p.id, name: p.name}) : null); },
+    last: function () { try { return JSON.parse(ls(K.last) || 'null'); } catch (e) { return null; } },   // last state seen (offline)
+    state: function () {
+      var u = FH.url(); if (!u) return Promise.reject(new Error('no hub link'));
+      return fetch(u + (u.indexOf('?') < 0 ? '?' : '&') + 'fh=state', {redirect: 'follow'}).then(function (r) { return r.json(); })
+        .then(function (s) { if (s && s.ok) ls(K.last, JSON.stringify(s)); return s; });
+    },
+    // Send now; resolves with the new state (or {ok:false,error}). Use for things a person waits on.
+    post: function (x) {
+      var u = FH.url(); if (!u) return Promise.reject(new Error('no hub link'));
+      x.fh = x.fh || x.action;
+      return fetch(u, {method: 'POST', redirect: 'follow', body: JSON.stringify(x)}).then(function (r) { return r.json(); })
+        .then(function (s) { if (s && s.ok && s.people) ls(K.last, JSON.stringify(s)); return s; });
+    },
+    // Queue a learning event and try to send. Survives offline; sent later from any app.
+    earn: function (app, ref) {
+      var p = FH.person(); if (!p) return false;
+      var list = q(); list.push({fh: 'learn', person: p.id, app: app, ref: String(ref).slice(0, 80), at: new Date().toISOString()});
+      ls(K.queue, JSON.stringify(list.slice(-100))); FH.flush(); return true;
+    },
+    flush: function () {
+      var list = q(); if (!list.length || !FH.url() || (root.navigator && root.navigator.onLine === false)) return Promise.resolve();
+      var x = list[0];
+      return FH.post(x).then(function (s) {
+        var rest = q().filter(function (y) { return !(y.at === x.at && y.ref === x.ref); }); ls(K.queue, JSON.stringify(rest));
+        if (rest.length) return FH.flush();
+      }, function () {});
+    },
+    coins: function () { var s = FH.last(), p = FH.person(); if (!s || !p) return null;
+      var me = (s.people || []).filter(function (o) { return o.id === p.id; })[0]; return me ? me.coins : null; },
+    // Spend: needs the network (the Sheet holds the balance). Resolves {ok, coins} or {ok:false, error}.
+    spend: function (app, coins, item) {
+      var p = FH.person(); if (!p) return Promise.resolve({ok: false, error: 'pick who you are on the Family Hub page'});
+      return FH.post({fh: 'spend', person: p.id, app: app, coins: coins, item: item}).then(function (s) {
+        var me = s.people ? s.people.filter(function (o) { return o.id === p.id; })[0] : null;
+        return {ok: !!s.ok, error: s.error, coins: me ? me.coins : null};
+      }, function () { return {ok: false, error: 'no connection'}; });
+    }
+  };
+  root.FH = FH;
+  if (root.addEventListener) root.addEventListener('online', function () { FH.flush(); });
+})(typeof window !== 'undefined' ? window : this);
+/* FH-HUB END */
+</script>
 <script>
 // ---------- The numbers (King + Lane, 2026-12-12). Change these to tune the game. ----------
 // Health: first monster 100; second monster in a level is 2x the first; each level doubles.
@@ -258,13 +328,52 @@ function renderStore(){
     d.innerHTML='<div class="ic">'+icon(i)+'</div><div class="nm">'+w[0]+'</div><div class="dm">'+w[1]+' damage a tap</div>'+b;
     box.appendChild(d);
   });
+  renderFamily();
 }
 $("items").addEventListener("click",e=>{
   const t=e.target.closest("button"); if(!t) return;
   if(t.dataset.buy){ const i=+t.dataset.buy, w=WEAPONS[i]; if(S.points>=w[2]){ S.points-=w[2]; S.owned.push(i); S.using=i; beep(660,.15,"triangle",.12); save(); renderStore(); } }
   if(t.dataset.use){ S.using=+t.dataset.use; save(); renderStore(); }
 });
-function openStore(from){ back=from; renderStore(); show("store"); }
+function openStore(from){ back=from; fhAsk=0; fhNote=""; renderStore(); show("store"); fhRefresh(); }
+
+// ---------- Family coins (Family Hub, 2026-12-18): trade them for points, never required ----------
+// Shown only when this device knows who is playing (FH.person) and has the hub link. Otherwise the
+// store is exactly as before. The Sheet holds the balance, so points are added only after it says yes.
+var FH_APP="jon-barry-tap", FH_RATE=10, FH_DEALS=[1,5];   // 1 Family coin = 10 points
+var NEED_MORE="You need more Family coins for that. Chores and finished lessons earn them.";
+var fhAsk=0, fhBusy=false, fhNote="";
+function fhOn(){ return !!(window.FH && FH.url() && FH.person()); }
+function renderFamily(){
+  var on=fhOn(); $("fhBox").classList.toggle("on", on); if(!on) return;
+  var c=FH.coins();
+  $("fhHave").textContent="Your Family coins: 🪙 "+(c===null?"...":c);
+  var h="";
+  if(fhAsk) h='<div>Trade 🪙 '+fhAsk+' Family '+(fhAsk===1?"coin":"coins")+' for ⭐ '+(fhAsk*FH_RATE)+' points?</div>'+
+    '<button class="btn" id="fhYes"'+(fhBusy?" disabled":"")+'>'+(fhBusy?"Trading...":"Yes, trade")+'</button>'+
+    '<button class="btn alt" id="fhNo"'+(fhBusy?" disabled":"")+'>No</button>';
+  else FH_DEALS.forEach(function(n){ h+='<button class="btn alt" data-fh="'+n+'">🪙 '+n+' &rarr; ⭐ '+(n*FH_RATE)+'</button>'; });
+  $("fhBtns").innerHTML=h; $("fhMsg").textContent=fhNote;
+}
+function fhRefresh(){ if(fhOn()) FH.state().then(renderFamily, renderFamily); }
+$("fhBtns").addEventListener("click",function(e){
+  var t=e.target.closest("button"); if(!t||fhBusy) return;
+  if(t.getAttribute("data-fh")){
+    var n=+t.getAttribute("data-fh"), c=FH.coins();
+    if(c!==null && c<n){ fhAsk=0; fhNote=NEED_MORE; } else { fhAsk=n; fhNote=""; }
+    renderFamily(); return;
+  }
+  if(t.id==="fhNo"){ fhAsk=0; fhNote=""; renderFamily(); return; }
+  if(t.id==="fhYes"){
+    var k=fhAsk; fhBusy=true; renderFamily();
+    FH.spend(FH_APP,k,"points-"+(k*FH_RATE)).then(function(r){
+      fhBusy=false; fhAsk=0;
+      if(r.ok){ S.points+=k*FH_RATE; save(); fhNote="Done! +"+(k*FH_RATE)+" ⭐ points."; beep(660,.15,"triangle",.12); renderStore(); return; }
+      fhNote = r.error==="not enough coins" ? NEED_MORE : "Couldn't reach the Family Hub right now. Try again later.";
+      renderFamily(); fhRefresh();
+    });
+  }
+});
 
 $("monster").addEventListener("pointerdown",tap);
 $("startBtn").onclick=()=>{ if(S.hp<=0) S.hp=maxHp(S.idx); startBattle(); };
